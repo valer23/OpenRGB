@@ -15,9 +15,6 @@
 
 #include "CorsairPeripheralV2Controller.h"
 #include "StringUtils.h"
-#ifdef _WIN32
-#include <hidapi_winapi.h>
-#endif
 #include <nlohmann/json.hpp>
 
 using namespace std::chrono_literals;
@@ -541,58 +538,33 @@ void CorsairPeripheralV2Controller::UpdateHWMode(uint16_t mode, corsair_v2_color
 
 hid_device* CorsairPeripheralV2Controller::OpenMouseEvents()
 {
-#ifdef _WIN32
-    GUID container = {};
-    if(hid_winapi_get_container_id(dev, &container) != 0 || container == GUID{})
-    {
-        return nullptr;
-    }
-#else
     wchar_t serial[HID_MAX_STR] = {};
     if(hid_get_serial_number_string(dev, serial, HID_MAX_STR) != 0 || !serial[0])
     {
         return nullptr;
     }
-#endif
-    hid_device* result = nullptr;
+
     hid_device_info* devices = hid_enumerate(0x1B1C, mouse_receiver_pid);
+    const char* event_path = nullptr;
     for(hid_device_info* item = devices; item; item = item->next)
     {
-        if(item->interface_number != 2 || item->usage_page != 0xFF42 || item->usage != 2)
+        if(!item->path || item->interface_number != 2 || item->usage_page != 0xFF42 || item->usage != 2 ||
+           !item->serial_number || std::wcscmp(serial, item->serial_number) != 0)
         {
             continue;
         }
-#ifndef _WIN32
-        if(!item->serial_number || std::wcscmp(serial, item->serial_number) != 0)
-        {
-            continue;
-        }
-#endif
-        hid_device* candidate = hid_open_path(item->path);
-        if(!candidate)
-        {
-            continue;
-        }
-#ifdef _WIN32
-        GUID candidate_container = {};
-        if(hid_winapi_get_container_id(candidate, &candidate_container) != 0 || candidate_container != container)
-        {
-            hid_close(candidate);
-            continue;
-        }
-#endif
         /*---------------------------------------------------------*\
-        | Refuse an ambiguous sibling rather than another receiver.|
+        | Refuse ambiguous receiver identities.                     |
         \*---------------------------------------------------------*/
-        if(result)
+        if(event_path)
         {
-            hid_close(candidate);
-            hid_close(result);
-            result = nullptr;
+            event_path = nullptr;
             break;
         }
-        result = candidate;
+        event_path = item->path;
     }
+
+    hid_device* result = event_path ? hid_open_path(event_path) : nullptr;
     hid_free_enumeration(devices);
     return result;
 }
